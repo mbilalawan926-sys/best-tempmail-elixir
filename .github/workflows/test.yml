@@ -12,10 +12,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { elixir: "1.14", otp: "25" }
-          - { elixir: "1.16", otp: "26" }
-          - { elixir: "1.18", otp: "27" }
-    runs-on: ubuntu-latest
+          # OTP 25 builds are only published for Ubuntu 22.04
+          - { elixir: "1.14", otp: "25", os: ubuntu-22.04 }
+          - { elixir: "1.16", otp: "26", os: ubuntu-latest }
+          - { elixir: "1.18", otp: "27", os: ubuntu-latest }
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
       - uses: erlef/setup-beam@v1
