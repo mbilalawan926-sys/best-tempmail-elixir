@@ -185,6 +185,30 @@ defmodule BestTempmailTest do
     assert length(waits()) > 1
   end
 
+  test "a short 429 during a wait pauses and keeps waiting; a long one is returned" do
+    reset([
+      route("GET", "/wait", [
+        js(429, %{error: "Too many concurrent wait requests."}, %{"Retry-After" => "1"}),
+        js(200, %{message: @summary})
+      ]),
+      route("GET", "/messages", [listing([])])
+    ])
+
+    t0 = System.monotonic_time(:millisecond)
+    assert {:ok, %{"id" => "m1"}} = BestTempmail.wait_for_message(client(), @addr, timeout: 10)
+    assert System.monotonic_time(:millisecond) - t0 >= 900
+    assert length(waits()) == 2
+
+    reset([
+      route("GET", "/wait", [js(429, %{error: "Daily limit reached."}, %{"Retry-After" => "3600"})]),
+      route("GET", "/messages", [listing([])])
+    ])
+
+    t1 = System.monotonic_time(:millisecond)
+    assert {:error, %APIError{status: 429}} = BestTempmail.wait_for_message(client(), @addr, timeout: 10)
+    assert System.monotonic_time(:millisecond) - t1 < 2000
+  end
+
   test "wait_for_code returns an extraction error when no code could be found" do
     reset([
       route("GET", "/otp", [js(200, %{message_id: "m1", code: nil, confidence: "none"})]),

@@ -20,6 +20,10 @@ defmodule BestTempmail do
   @default_base_url "https://api.best-tempmail.com/v1"
   @max_server_wait 50
   @poll_interval_ms 2000
+  # seconds, when a 429 inside a wait gives no Retry-After
+  @default_backoff 5
+  # a longer Retry-After is a real limit: return it
+  @max_backoff 30
   @filters ~w(from subject q to body exclude_from exclude_subject attachment_name attachment_type
               has_attachments has_code has_link since until)a
   @paging ~w(limit offset order)a
@@ -311,9 +315,10 @@ defmodule BestTempmail do
       start = now_ms()
       deadline = start + round(timeout * 1000)
 
-      case call(c, :get, base <> "/messages", q) do
+      case attempt(c, base <> "/messages", q, deadline) do
         {:ok, %{"messages" => [m | _]}} -> {:ok, m}
         {:ok, _} -> wait_loop(c, address, base, q, q0 != [], start, deadline)
+        :busy -> wait_loop(c, address, base, q, q0 != [], start, deadline)
         err -> err
       end
     end
@@ -332,21 +337,43 @@ defmodule BestTempmail do
       filtered ->
         Process.sleep(min(deadline - now, @poll_interval_ms))
 
-        case call(c, :get, base <> "/messages", q) do
+        case attempt(c, base <> "/messages", q, deadline) do
           {:ok, %{"messages" => [m | _]}} -> {:ok, m}
           {:ok, _} -> wait_loop(c, address, base, q, filtered, start, deadline)
+          :busy -> wait_loop(c, address, base, q, filtered, start, deadline)
           err -> err
         end
 
       true ->
         secs = max(1, min(@max_server_wait, div(deadline - now + 999, 1000)))
 
-        case call(c, :get, base <> "/wait", timeout: Integer.to_string(secs)) do
+        case attempt(c, base <> "/wait", [timeout: Integer.to_string(secs)], deadline) do
+          :busy -> wait_loop(c, address, base, q, filtered, start, deadline)
           {:ok, %{"timed_out" => true}} -> wait_loop(c, address, base, q, filtered, start, deadline)
           {:ok, %{"message" => m}} when is_map(m) -> {:ok, m}
           {:ok, _} -> wait_loop(c, address, base, q, filtered, start, deadline)
           err -> err
         end
+    end
+  end
+
+  # A short 429 inside a wait (for example too many waits open on one key)
+  # means "try again in a moment", not "give up". Longer limits are returned.
+  # Gives :busy after pausing when the server said it is busy.
+  defp attempt(c, path, query, deadline) do
+    case call(c, :get, path, query) do
+      {:error, %APIError{status: 429, retry_after: ra}} = err ->
+        pause = ra || @default_backoff
+
+        if pause <= @max_backoff do
+          Process.sleep(max(0, min(deadline - now_ms(), pause * 1000)))
+          :busy
+        else
+          err
+        end
+
+      other ->
+        other
     end
   end
 
